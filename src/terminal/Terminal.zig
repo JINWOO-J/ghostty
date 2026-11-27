@@ -142,6 +142,11 @@ flags: packed struct {
     /// rather than terminal state so it is preserved across a full reset.
     resize_pull_scrollback: bool = true,
 
+    /// Whether a resize keeps the text of a prompt that the shell redraws
+    /// instead of clearing it. See Screen.Resize.keep_prompt_text. This is
+    /// configuration, so it is preserved across a full reset.
+    resize_keep_prompt: bool = false,
+
     /// True if the terminal is in a password entry mode. This is set
     /// to true based on termios state. This is set
     /// to true based on termios state.
@@ -5115,6 +5120,7 @@ pub fn resize(
         .rows = opts.rows,
         .reflow = self.modes.get(.wraparound),
         .prompt_redraw = self.flags.shell_redraws_prompt,
+        .keep_prompt_text = self.flags.resize_keep_prompt,
         .pull_scrollback = self.flags.resize_pull_scrollback,
     });
 
@@ -6024,6 +6030,7 @@ pub fn fullReset(self: *Terminal) void {
         // This is configuration based on the pty rather than terminal
         // state, so a terminal reset must not change it.
         .resize_pull_scrollback = self.flags.resize_pull_scrollback,
+        .resize_keep_prompt = self.flags.resize_keep_prompt,
 
         .xt_checksum = self.default_xt_checksum,
     };

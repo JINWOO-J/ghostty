@@ -2997,6 +2997,18 @@ keybind: Keybinds = .{},
 /// `xterm-256color` with environment variables if terminfo installation fails.
 @"shell-integration-features": ShellIntegrationFeatures = .{},
 
+/// When the terminal is resized while the cursor is at a shell prompt that
+/// the shell redraws (see OSC 133 `redraw`), keep the prompt's text instead
+/// of clearing it. The prompt still keeps the row count it had before the
+/// resize, so the shell redraws it in place, but its old text, cut to the
+/// new width, stays visible until the shell does. A prompt that takes long
+/// to render, such as one that reads git status, then no longer blinks
+/// blank on every step while a split is dragged.
+///
+/// This is a term-mesh fork option. When false, the prompt is cleared as
+/// in upstream Ghostty.
+@"resize-keep-prompt": bool = false,
+
 /// Custom entries into the command palette.
 ///
 /// Each entry requires the title, the corresponding action, and an optional

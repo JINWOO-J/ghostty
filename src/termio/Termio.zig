@@ -235,6 +235,7 @@ pub const DerivedConfig = struct {
     enquiry_response: []const u8,
     xt_checksum_report: bool,
     xt_checksum_extension: terminalpkg.xt_checksum.Flags,
+    resize_keep_prompt: bool,
     conditional_state: configpkg.ConditionalState,
 
     pub fn init(
@@ -278,6 +279,7 @@ pub const DerivedConfig = struct {
             .enquiry_response = try alloc.dupe(u8, config.@"enquiry-response"),
             .xt_checksum_report = config.@"vt-xt-checksum-report",
             .xt_checksum_extension = xtChecksumFlags(config.@"vt-xt-checksum-extension"),
+            .resize_keep_prompt = config.@"resize-keep-prompt",
             .conditional_state = config._conditional_state,
 
             // This has to be last so that we copy AFTER the arena allocations
@@ -370,6 +372,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
         };
     });
     errdefer term.deinit(alloc);
+    term.flags.resize_keep_prompt = opts.config.resize_keep_prompt;
 
     // The default palette may be an allocator-owned copy, so it is set
     // once the terminal owns its memory and can release it on deinit.
@@ -676,6 +679,7 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
         self.terminal.colors.palette.resetDefault(self.alloc);
     };
     self.terminal.flags.dirty.palette = true;
+    self.terminal.flags.resize_keep_prompt = config.resize_keep_prompt;
 
     // Update all our other colors
     self.terminal.colors.background.default = config.background.toTerminalRGB();

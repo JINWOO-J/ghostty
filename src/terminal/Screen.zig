@@ -2141,6 +2141,13 @@ pub const Resize = struct {
     /// them. If set to `.last`, only the most recent prompt line is cleared.
     prompt_redraw: osc.semantic_prompt.Redraw = .false,
 
+    /// With `prompt_redraw`, keep the prompt's text instead of clearing it.
+    /// The prompt still keeps its row count, so the shell redraws it over
+    /// the same rows, but each row keeps its text cut to the new width
+    /// until then. A slow prompt then stays visible instead of going blank
+    /// on every resize.
+    keep_prompt_text: bool = false,
+
     /// Whether the resize may pull rows out of scrollback back into the
     /// active area. See PageList.Resize for details.
     pull_scrollback: bool = true,
@@ -2263,6 +2270,7 @@ pub inline fn resize(
                 .last => .row,
                 .true => .to_bottom,
             },
+            .keep_text = opts.keep_prompt_text,
         } else null,
     });
 
@@ -2298,7 +2306,9 @@ pub inline fn resize(
     // restoring the cursor style and hyperlink, so cleared cells get the
     // default style. A column reflow already wrote these rows blank, so
     // this matters most when only the row count changed.
-    if (prompt_pin) |p| self.clearPromptForRedraw(p.*, opts.prompt_redraw);
+    if (prompt_pin) |p| if (!opts.keep_prompt_text) {
+        self.clearPromptForRedraw(p.*, opts.prompt_redraw);
+    };
 
     // Restore the cursor style.
     self.cursor.style = cursor_style;
@@ -9862,6 +9872,102 @@ test "Screen: resize with prompt_redraw last multiline prompt clears only last l
         defer alloc.free(contents);
         const expected = "line1\nline2";
         try testing.expectEqualStrings(expected, contents);
+    }
+}
+
+test "Screen: resize with keep_prompt_text cuts the prompt instead of clearing it" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 10, .rows = 4, .max_scrollback_bytes = 5 });
+    defer s.deinit();
+
+    // zig fmt: off
+    try s.testWriteString("out-line\n");
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("abcdefg");
+    // zig fmt: on
+
+    try s.resize(.{
+        .cols = 6,
+        .rows = 4,
+        .prompt_redraw = .true,
+        .keep_prompt_text = true,
+    });
+
+    // Output above the prompt reflows as usual. The prompt stays one row
+    // and keeps the text that fits.
+    {
+        const contents = try s.dumpStringAlloc(alloc, .{ .viewport = .{} });
+        defer alloc.free(contents);
+        try testing.expectEqualStrings("out-li\nne\n> abcd", contents);
+    }
+    try testing.expectEqual(5, s.cursor.x);
+    try testing.expectEqual(2, s.cursor.y);
+}
+
+test "Screen: resize with keep_prompt_text keeps a wrapped prompt's row count" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 6, .rows = 5, .max_scrollback_bytes = 5 });
+    defer s.deinit();
+
+    // zig fmt: off
+    try s.testWriteString("output\n");
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> abcdefgh");
+    // zig fmt: on
+
+    {
+        const contents = try s.dumpStringAlloc(alloc, .{ .viewport = .{} });
+        defer alloc.free(contents);
+        try testing.expectEqualStrings("output\n> abcd\nefgh", contents);
+    }
+
+    // Widening would join the two prompt rows into one, and the shell,
+    // which moves up one row to redraw, would then overwrite "output".
+    try s.resize(.{
+        .cols = 12,
+        .rows = 5,
+        .prompt_redraw = .true,
+        .keep_prompt_text = true,
+    });
+
+    {
+        const contents = try s.dumpStringAlloc(alloc, .{ .viewport = .{} });
+        defer alloc.free(contents);
+        try testing.expectEqualStrings("output\n> abcd\nefgh", contents);
+    }
+    try testing.expectEqual(2, s.cursor.y);
+}
+
+test "Screen: resize with keep_prompt_text drops a wide character cut at the edge" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 10, .rows = 3, .max_scrollback_bytes = 5 });
+    defer s.deinit();
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> 漢字");
+
+    try s.resize(.{
+        .cols = 5,
+        .rows = 3,
+        .prompt_redraw = .true,
+        .keep_prompt_text = true,
+    });
+
+    {
+        const contents = try s.dumpStringAlloc(alloc, .{ .viewport = .{} });
+        defer alloc.free(contents);
+        try testing.expectEqualStrings("> 漢", contents);
     }
 }
 

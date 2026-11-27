@@ -1326,6 +1326,12 @@ pub const Resize = struct {
         /// Which rows, starting at `start`.
         extent: Extent,
 
+        /// Keep each row's text, cut to the new width, instead of making
+        /// it blank. The rows still keep their count and still end their
+        /// lines, so a shell redraw lands on the same rows. A cut that
+        /// would split a wide character drops that character.
+        keep_text: bool = false,
+
         pub const Extent = enum {
             /// Only the row of `start`.
             row,
@@ -1593,7 +1599,10 @@ fn resizeCols(
             }
 
             if (blanking) {
-                try reflow_cursor.reflowBlankRow(self, row);
+                if (opts.blank.?.keep_text)
+                    try reflow_cursor.reflowClippedRow(self, row)
+                else
+                    try reflow_cursor.reflowBlankRow(self, row);
                 switch (opts.blank.?.extent) {
                     .row => blanking = false,
                     .to_bottom => {},
@@ -2050,6 +2059,82 @@ const ReflowCursor = struct {
         // the cursor. Unlike reflowRow, we don't keep the blank cells
         // before the cursor, because they could wrap this row onto a
         // second row.
+        for (list.tracked_pins.keys()) |p| {
+            if (p.node != row.node or p.y != row.y) continue;
+            p.node = self.node;
+            p.y = self.y;
+            p.x = @min(p.x, self.page.size.cols - 1);
+        }
+
+        self.new_rows += 1;
+    }
+
+    /// Reflow the provided row in to this cursor as one row that ends its
+    /// line, keeping its text cut to the new width (see Resize.Blank.
+    /// keep_text). Like reflowBlankRow, it never wraps onto a second row
+    /// or joins the rows around it, so a prompt keeps its row count.
+    fn reflowClippedRow(
+        self: *ReflowCursor,
+        list: *PageList,
+        row: Pin,
+    ) Allocator.Error!void {
+        const src_page: *Page = row.node.page();
+        const src_row = row.rowAndCell().row;
+        const cells = src_row.cells.ptr(src_page.memory)[0..src_page.size.cols];
+
+        var len: usize = src_page.size.cols;
+        while (len > 0 and cells[len - 1].isEmpty()) len -= 1;
+        len = @min(len, self.page.size.cols);
+
+        // The spacer tail of a wide character in the last kept column
+        // would fall past the new width.
+        if (len > 0 and cells[len - 1].wide == .wide) len -= 1;
+
+        if (len == 0) return self.reflowBlankRow(list, row);
+
+        if (self.new_rows == 0 and (self.x > 0 or self.pending_wrap)) {
+            self.new_rows = 1;
+        }
+
+        const cap: Capacity = if (self.cap_memo) |memo| cap: {
+            if (memo.src_page == src_page) break :cap memo.cap;
+            break :cap self.computeAndMemoizeCap(src_page);
+        } else self.computeAndMemoizeCap(src_page);
+        while (self.new_rows > 0) {
+            try self.cursorScrollOrNewPage(list, cap);
+            self.new_rows -= 1;
+        }
+
+        self.copyRowMetadata(src_row);
+
+        var x: usize = 0;
+        while (x < len) {
+            if (self.writeCell(list, &cells[x], src_page)) |result| switch (result) {
+                .success => x += 1,
+                .skip_next => x += 2,
+                .repeat => unreachable,
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+
+                // As in reflowRow: degrade the cell, or move the row to a
+                // new page and retry the same cell.
+                error.OutOfSpace => if (self.y == 0) {
+                    log.warn("reflowClippedRow OutOfSpace on first row, discarding cell managed memory", .{});
+                    x += 1;
+                    self.cursorForward();
+                } else {
+                    try self.moveLastRowToNewPage(list, cap);
+                },
+            }
+        }
+
+        // Writing the last column leaves a pending wrap, but this row
+        // ends its line.
+        self.pending_wrap = false;
+        self.page_row.wrap = false;
+
+        // Pins keep their column, clamped to the new width. This includes
+        // the cursor.
         for (list.tracked_pins.keys()) |p| {
             if (p.node != row.node or p.y != row.y) continue;
             p.node = self.node;
