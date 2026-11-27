@@ -76,8 +76,11 @@ const no_trailing_colon =
     \\(?<!:)
 ;
 
+// A path can't end in sentence punctuation, except for the dots of a
+// `.` or `..` path segment. At the end of a line it may still end in `,`
+// or `.`, which a hard-wrapped path can continue after (term-mesh fork).
 const no_trailing_path_punctuation =
-    \\(?:(?<![,.])|(?= *$))
+    \\(?:(?<![,.;!?])|(?<=\/\.)(?!\.)|(?<=\/\.\.)(?!\.)|(?<![;!?])(?= *$))
 ;
 
 const trailing_spaces_at_eol =
@@ -93,6 +96,11 @@ const dotted_spaced_path_lookahead =
 
 const dotted_path_lookahead =
     \\(?=[\w\-.~:\/?#@!$&*+;=%]*\.)
+;
+
+// Like dotted_path_lookahead, but a dot at the end of the path doesn't count.
+const bare_dotted_path_lookahead =
+    \\(?=[\w\-.~:\/?#@!$&*+;=%]*\.[\w\-.~:\/?#@!$&*+;=%])
 ;
 
 const non_dotted_path_lookahead =
@@ -117,7 +125,7 @@ const malformed_spaced_path_lookahead =
     "(?=(?:" ++ single_spaced_path_no_dot_segment ++ ")*  )";
 
 const dotted_path_space_dir_segment_no_dot_tail =
-    \\(?:(?<!:) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
+    \\(?:(?<![:;!?]) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
 ++ path_chars_no_dot ++
     "+" ++
     single_spaced_path_no_dot_segments ++
@@ -126,7 +134,7 @@ const dotted_path_space_dir_segment_no_dot_tail =
     "*)";
 
 const dotted_path_space_dir_segment_dotted_tail =
-    \\(?:(?<!:) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
+    \\(?:(?<![:;!?]) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
 ++ path_chars_no_dot ++
     "+" ++
     single_spaced_path_no_dot_segments ++
@@ -140,7 +148,7 @@ const dotted_path_space_dir_prefix_segments =
     "(?:" ++ dotted_path_space_dir_segment_no_dot_tail ++ ")*";
 
 const dotted_path_space_file_segment =
-    \\(?:(?<!:) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
+    \\(?:(?<![:;!?]) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
 ++ path_chars_no_dot ++
     "+" ++
     single_spaced_path_no_dot_segments ++
@@ -149,7 +157,7 @@ const dotted_path_space_file_segment =
     "*)";
 
 const dotted_path_space_single_file_segment =
-    \\(?:(?<!:) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
+    \\(?:(?<![:;!?]) (?! )(?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
 ++ path_chars_no_dot ++
     "+\\." ++
     path_chars ++
@@ -164,7 +172,7 @@ const dotted_path_space_suffix =
     "(?:" ++ dotted_path_space_dir_segment_dotted_tail ++ "|" ++ dotted_path_space_file_segment ++ ")";
 
 const any_path_space_segments =
-    \\(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
+    \\(?:(?<![:;!?]) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)
 ++ path_chars ++
     "+)*";
 
@@ -223,6 +231,7 @@ const rooted_or_relative_path_branch =
     path_chars ++ "+" ++
     any_path_space_segments ++
     no_trailing_colon ++
+    no_trailing_path_punctuation ++
     ")";
 
 // Branch 3: Bare relative paths such as src/config/url.zig.
@@ -231,7 +240,7 @@ const bare_relative_path_prefix =
 ;
 
 const bare_relative_path_branch =
-    dotted_path_lookahead ++
+    bare_dotted_path_lookahead ++
     bare_relative_path_prefix ++
     path_chars ++ "+" ++
     no_trailing_path_punctuation ++
@@ -729,6 +738,66 @@ test "url regex" {
             .input = "https://ko.wikipedia.org/wiki/한글 문서",
             .expect = "https://ko.wikipedia.org/wiki/한글",
         },
+        // trailing period should not be part of the path. These end mid-line: the term-mesh
+        // fork keeps a period at the end of a line (no_trailing_path_punctuation).
+        .{
+            .input = "See /etc/hosts. Done",
+            .expect = "/etc/hosts",
+        },
+        .{
+            .input = "Wrote ./out/report.pdf. Done",
+            .expect = "./out/report.pdf",
+        },
+        .{
+            .input = "Edit src/config/url.zig. Done",
+            .expect = "src/config/url.zig",
+        },
+        .{
+            .input = "Loading /usr/share/foo... Done",
+            .expect = "/usr/share/foo",
+        },
+        .{
+            .input = "Shift+Cmd+click ~/.config/ghostty/config again. Done",
+            .expect = "~/.config/ghostty/config",
+        },
+        // other trailing sentence punctuation should not be part of the path
+        .{
+            .input = "Is it in /etc/hosts?",
+            .expect = "/etc/hosts",
+        },
+        .{
+            .input = "Did you edit src/main.zig?",
+            .expect = "src/main.zig",
+        },
+        .{
+            .input = "Edit ./config.toml!",
+            .expect = "./config.toml",
+        },
+        .{
+            .input = "see /etc/hosts; then reload",
+            .expect = "/etc/hosts",
+        },
+        .{
+            .input = "./foo bar! wow",
+            .expect = "./foo bar",
+        },
+        // . and .. segments keep their dots
+        .{
+            .input = "cd ../..",
+            .expect = "../..",
+        },
+        .{
+            .input = "cd ../../..",
+            .expect = "../../..",
+        },
+        .{
+            .input = "ls /tmp/..",
+            .expect = "/tmp/..",
+        },
+        .{
+            .input = "ls ~/.",
+            .expect = "~/.",
+        },
     };
 
     for (cases) |case| {
@@ -764,6 +833,8 @@ test "url regex" {
         // double-slash comments are not paths
         "// foo bar",
         "//foo",
+        // a trailing period does not make a bare path dotted
+        "see foo/bar.",
     };
     for (no_match_cases) |input| {
         var result = re.search(input, .{});
