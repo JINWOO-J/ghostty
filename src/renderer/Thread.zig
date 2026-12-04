@@ -1432,24 +1432,25 @@ fn setQosClass(self: *const Thread) void {
     }
 }
 
-fn syncDrawTimer(self: *Thread) void {
-    skip: {
-        // If our renderer supports animations and has them, then we
-        // can apply draw timer based on custom shader animation configuration.
-        if (@hasDecl(rendererpkg.Renderer, "hasAnimations") and
-            self.renderer.hasAnimations())
-        {
-            // If our config says to always animate, we do so.
-            switch (self.config.custom_shader_animation) {
-                // Always animate
-                .always => break :skip,
-                // Only when focused
-                .true => if (self.flags.focused) break :skip,
-                // Never animate
-                .false => {},
-            }
-        }
+/// term-mesh fork: the draw timer runs only while an unfocused surface
+/// finishes a custom shader effect. A focused surface animates on the display
+/// link. Upstream replaced `hasAnimations` with `animationWake`, so the
+/// upstream check that used to be here was always false and never started
+/// the timer; keeping it off for focused surfaces keeps that behavior.
+fn wantsDrawTimer(self: *const Thread) bool {
+    if (self.config.custom_shader_animation == .false) return false;
+    return !self.flags.focused and self.renderer.shaderSettling();
+}
 
+/// term-mesh fork: a frame whose cursor moved on an unfocused surface starts
+/// the renderer's shader settle; start the draw timer that finishes it.
+fn noteShaderFrame(self: *Thread) void {
+    // A running draw timer re-arms itself and reads the new deadline.
+    if (!self.draw_active and self.renderer.shaderSettling()) self.syncDrawTimer();
+}
+
+fn syncDrawTimer(self: *Thread) void {
+    if (!self.wantsDrawTimer()) {
         // We're skipping the draw timer. Stop it on the next iteration.
         self.draw_active = false;
         return;
@@ -1466,7 +1467,7 @@ fn syncDrawTimer(self: *Thread) void {
     self.draw_h.run(
         &self.loop,
         &self.draw_c,
-        DRAW_INTERVAL,
+        UNFOCUSED_RENDER_INTERVAL_MS,
         Thread,
         self,
         drawCallback,
@@ -1820,6 +1821,7 @@ fn drawFrame(self: *Thread, now: bool) DrawFrameResult {
         self.instrumentation.emit(.draw_frame_begin);
         defer self.instrumentation.emit(.draw_frame_end);
 
+        defer self.noteShaderFrame();
         self.renderer.drawFrame(false) catch |err| {
             switch (err) {
                 // cmux iOS fork: a bounded frame-state acquire timed out under GPU
@@ -2113,9 +2115,12 @@ fn drawCallback(
     }
     _ = t.drawFrame(false);
 
+    // An unfocused surface stops once its shader effect has finished.
+    if (t.draw_active and !t.wantsDrawTimer()) t.draw_active = false;
+
     // Only continue if we're still active
     if (t.draw_active) {
-        t.draw_h.run(&t.loop, &t.draw_c, DRAW_INTERVAL, Thread, t, drawCallback);
+        t.draw_h.run(&t.loop, &t.draw_c, UNFOCUSED_RENDER_INTERVAL_MS, Thread, t, drawCallback);
     }
 
     return .disarm;

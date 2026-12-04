@@ -41,6 +41,30 @@ const macos = switch (builtin.target.os.tag) {
 /// The display link used to pace drawing to the display's refresh
 /// rate. Only macOS has one. Everywhere else this is void and the
 /// display link code paths compile away.
+/// term-mesh fork: how long an unfocused surface keeps redrawing its custom
+/// shader after its cursor moved or it lost focus. Cursor shaders fade on the
+/// frame clock, so with no further frames an unfocused surface keeps the
+/// effect's first frame, a full trail, until its next output. Longer than the
+/// longest bundled cursor effect, 0.35 s.
+pub const shader_settle_ms: i64 = 500;
+
+/// term-mesh fork: when an unfocused surface's custom shader still needs frames.
+pub const ShaderSettle = struct {
+    until_ms: i64 = std.math.minInt(i64) / 2,
+
+    pub fn start(self: *ShaderSettle, now_ms: i64) void {
+        self.until_ms = now_ms + shader_settle_ms;
+    }
+
+    pub fn active(self: ShaderSettle, now_ms: i64) bool {
+        return now_ms < self.until_ms;
+    }
+
+    pub fn nowMs() i64 {
+        return std.Io.Timestamp.now(global.io(), .awake).toMilliseconds();
+    }
+};
+
 const DisplayLink = switch (builtin.target.os.tag) {
     .macos => @import("DisplayLink.zig"),
     else => void,
@@ -295,6 +319,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// This is used when updating custom shader uniforms.
         last_frame_time: ?std.Io.Timestamp = null,
+
+        /// term-mesh fork: see `ShaderSettle`.
+        shader_settle: ShaderSettle = .{},
 
         /// The font structures.
         font_grid: *font.SharedGrid,
@@ -1353,7 +1380,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 break :shader switch (self.config.custom_shader_animation) {
                     .false => null,
                     .always => draw_interval_ms,
-                    .true => if (self.focused) draw_interval_ms else null,
+                    .true => if (self.focused or self.shaderSettling()) draw_interval_ms else null,
                 };
             };
 
@@ -1398,10 +1425,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Callback when the focus changes for the terminal this is rendering.
         ///
         /// Must be called on the render thread.
+        /// term-mesh fork: an unfocused surface is finishing a custom shader
+        /// effect and still needs frames.
+        pub fn shaderSettling(self: *const Self) bool {
+            return self.has_custom_shaders and self.shader_settle.active(ShaderSettle.nowMs());
+        }
+
         pub fn setFocus(self: *Self, focus: bool) !void {
             assert(self.focused != focus);
 
             self.focused = focus;
+            // The effect running when focus leaves would otherwise stop mid-frame.
+            if (!focus) self.shader_settle.start(ShaderSettle.nowMs());
 
             // Flag that we need to update our custom shaders
             self.custom_shader_focused_changed = true;
@@ -2860,6 +2895,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     uniforms.current_cursor = new_cursor;
                     uniforms.current_cursor_color = cursor_color;
                     uniforms.cursor_change_time = uniforms.time;
+                    if (!self.focused) self.shader_settle.start(ShaderSettle.nowMs());
                 }
             }
 
@@ -4217,4 +4253,19 @@ test "renderer realization rolls back failure and redraws cached frame on commit
     try testing.expectEqual(@as(usize, 2), api.realized);
     try testing.expectEqual(@as(usize, 1), api.rolled_back);
     try testing.expect(cached_frame_redraw);
+}
+
+test "shader settle outlasts one cursor effect" {
+    const testing = std.testing;
+    var settle: ShaderSettle = .{};
+    try testing.expect(!settle.active(0));
+
+    settle.start(1000);
+    try testing.expect(settle.active(1000 + 350));
+    try testing.expect(settle.active(1000 + shader_settle_ms - 1));
+    try testing.expect(!settle.active(1000 + shader_settle_ms));
+
+    // A later move extends it from that move.
+    settle.start(1400);
+    try testing.expect(settle.active(1000 + shader_settle_ms));
 }
