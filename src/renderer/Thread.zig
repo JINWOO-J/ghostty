@@ -1438,8 +1438,20 @@ fn setQosClass(self: *const Thread) void {
 /// upstream check that used to be here was always false and never started
 /// the timer; keeping it off for focused surfaces keeps that behavior.
 fn wantsDrawTimer(self: *const Thread) bool {
-    if (self.config.custom_shader_animation == .false) return false;
-    return !self.flags.focused and self.renderer.shaderSettling();
+    return wantsShaderDrawTimer(
+        self.config.custom_shader_animation,
+        self.flags.focused,
+        self.renderer.shaderSettling(),
+    );
+}
+
+fn wantsShaderDrawTimer(
+    mode: configpkg.CustomShaderAnimation,
+    focused: bool,
+    settling: bool,
+) bool {
+    if (mode == .false) return false;
+    return !focused and settling;
 }
 
 /// term-mesh fork: a frame whose cursor moved on an unfocused surface starts
@@ -2193,6 +2205,35 @@ fn renderCallback(
     _ = t.drawFrame(false);
 
     return .disarm;
+}
+
+test "shader draw timer runs only while an unfocused surface settles" {
+    const testing = std.testing;
+
+    // A focused surface animates on the display link, whatever the mode.
+    try testing.expect(!wantsShaderDrawTimer(.true, true, true));
+    try testing.expect(!wantsShaderDrawTimer(.always, true, true));
+
+    // An unfocused surface finishing an effect gets the timer.
+    try testing.expect(wantsShaderDrawTimer(.true, false, true));
+    try testing.expect(wantsShaderDrawTimer(.always, false, true));
+
+    // With no effect to finish, or shader animation off, there is no timer.
+    try testing.expect(!wantsShaderDrawTimer(.true, false, false));
+    try testing.expect(!wantsShaderDrawTimer(.always, false, false));
+    try testing.expect(!wantsShaderDrawTimer(.false, false, true));
+}
+
+test "shader draw timer stops when the settle deadline passes" {
+    const testing = std.testing;
+    const generic = @import("generic.zig");
+    var settle: generic.ShaderSettle = .{};
+
+    settle.startIfUnfocused(false, 1000);
+    const last = 1000 + generic.shader_settle_ms - 1;
+    try testing.expect(wantsShaderDrawTimer(.true, false, settle.active(last)));
+    // `drawCallback` reads this after each frame and stops re-arming.
+    try testing.expect(!wantsShaderDrawTimer(.true, false, settle.active(last + 1)));
 }
 
 test "unfocused render pacer spaces unfocused frames" {

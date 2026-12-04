@@ -38,9 +38,6 @@ const macos = switch (builtin.target.os.tag) {
     else => void,
 };
 
-/// The display link used to pace drawing to the display's refresh
-/// rate. Only macOS has one. Everywhere else this is void and the
-/// display link code paths compile away.
 /// term-mesh fork: how long an unfocused surface keeps redrawing its custom
 /// shader after its cursor moved or it lost focus. Cursor shaders fade on the
 /// frame clock, so with no further frames an unfocused surface keeps the
@@ -60,11 +57,36 @@ pub const ShaderSettle = struct {
         return now_ms < self.until_ms;
     }
 
+    /// Starts the deadline when the surface is unfocused after a cursor
+    /// change or a focus change. A focused surface animates on its own.
+    pub fn startIfUnfocused(self: *ShaderSettle, focused: bool, now_ms: i64) void {
+        if (!focused) self.start(now_ms);
+    }
+
     pub fn nowMs() i64 {
         return std.Io.Timestamp.now(global.io(), .awake).toMilliseconds();
     }
 };
 
+/// term-mesh fork: the custom shader redraw interval, or null when the
+/// shader does not animate. With `.true` an unfocused surface still redraws
+/// while it settles, or `drawFrame` presents the last target.
+pub fn shaderAnimationDelay(
+    mode: configpkg.CustomShaderAnimation,
+    focused: bool,
+    settling: bool,
+    interval_ms: u64,
+) ?u64 {
+    return switch (mode) {
+        .false => null,
+        .always => interval_ms,
+        .true => if (focused or settling) interval_ms else null,
+    };
+}
+
+/// The display link used to pace drawing to the display's refresh
+/// rate. Only macOS has one. Everywhere else this is void and the
+/// display link code paths compile away.
 const DisplayLink = switch (builtin.target.os.tag) {
     .macos => @import("DisplayLink.zig"),
     else => void,
@@ -1377,11 +1399,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // gated by configuration and focus.
             const shader_delay: ?u64 = shader: {
                 if (!self.has_custom_shaders) break :shader null;
-                break :shader switch (self.config.custom_shader_animation) {
-                    .false => null,
-                    .always => draw_interval_ms,
-                    .true => if (self.focused or self.shaderSettling()) draw_interval_ms else null,
-                };
+                break :shader shaderAnimationDelay(
+                    self.config.custom_shader_animation,
+                    self.focused,
+                    self.shaderSettling(),
+                    draw_interval_ms,
+                );
             };
 
             // Kitty animations tick during updateFrame; between
@@ -1422,21 +1445,21 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             return display_link.isRunning();
         }
 
-        /// Callback when the focus changes for the terminal this is rendering.
-        ///
-        /// Must be called on the render thread.
         /// term-mesh fork: an unfocused surface is finishing a custom shader
         /// effect and still needs frames.
         pub fn shaderSettling(self: *const Self) bool {
             return self.has_custom_shaders and self.shader_settle.active(ShaderSettle.nowMs());
         }
 
+        /// Callback when the focus changes for the terminal this is rendering.
+        ///
+        /// Must be called on the render thread.
         pub fn setFocus(self: *Self, focus: bool) !void {
             assert(self.focused != focus);
 
             self.focused = focus;
             // The effect running when focus leaves would otherwise stop mid-frame.
-            if (!focus) self.shader_settle.start(ShaderSettle.nowMs());
+            self.shader_settle.startIfUnfocused(focus, ShaderSettle.nowMs());
 
             // Flag that we need to update our custom shaders
             self.custom_shader_focused_changed = true;
@@ -2895,7 +2918,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     uniforms.current_cursor = new_cursor;
                     uniforms.current_cursor_color = cursor_color;
                     uniforms.cursor_change_time = uniforms.time;
-                    if (!self.focused) self.shader_settle.start(ShaderSettle.nowMs());
+                    self.shader_settle.startIfUnfocused(self.focused, ShaderSettle.nowMs());
                 }
             }
 
@@ -4268,4 +4291,30 @@ test "shader settle outlasts one cursor effect" {
     // A later move extends it from that move.
     settle.start(1400);
     try testing.expect(settle.active(1000 + shader_settle_ms));
+}
+
+test "shader settle starts only on an unfocused surface" {
+    const testing = std.testing;
+    var settle: ShaderSettle = .{};
+
+    // A cursor change or a focus gain on a focused surface.
+    settle.startIfUnfocused(true, 1000);
+    try testing.expect(!settle.active(1000));
+
+    // A cursor change on an unfocused surface, or the surface losing focus.
+    settle.startIfUnfocused(false, 1000);
+    try testing.expect(settle.active(1000));
+    try testing.expect(!settle.active(1000 + shader_settle_ms));
+}
+
+test "shader animation delay redraws an unfocused surface only while it settles" {
+    const testing = std.testing;
+    const interval: u64 = 8;
+
+    try testing.expectEqual(@as(?u64, interval), shaderAnimationDelay(.true, true, false, interval));
+    try testing.expectEqual(@as(?u64, interval), shaderAnimationDelay(.true, false, true, interval));
+    try testing.expectEqual(@as(?u64, null), shaderAnimationDelay(.true, false, false, interval));
+
+    try testing.expectEqual(@as(?u64, interval), shaderAnimationDelay(.always, false, false, interval));
+    try testing.expectEqual(@as(?u64, null), shaderAnimationDelay(.false, true, true, interval));
 }
