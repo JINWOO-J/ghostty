@@ -1132,7 +1132,7 @@ test "run iterator: canonically equivalent NFC and NFD Hangul use the same font"
 
     // Enable discovery: the codepoint map resolves its descriptor through
     // discovery, and pre-fix jamo take the fallback discovery path.
-    var disco = font.Discover.init(testdata.lib);
+    var disco = try font.Discover.init(testdata.lib);
     defer disco.deinit();
     testdata.grid.resolver.discover = &disco;
 
@@ -1659,7 +1659,7 @@ test "shape emoji modifier implies emoji presentation" {
         .{ .size = .{ .points = 12 } },
     ), .{ .style = .regular, .fallback = false, .size_adjustment = .none });
     const color = color: {
-        var disco = font.Discover.init(lib);
+        var disco = try font.Discover.init(lib);
         defer disco.deinit();
         var disco_it = try disco.discover(alloc, .{
             .family = "Apple Color Emoji",
@@ -2985,7 +2985,7 @@ test "shape CJK punctuation preserves resolved fonts" {
     for (0..3) |mode| {
         var testdata = try testShaperWithFont(alloc, .jetbrains_mono);
         defer testdata.deinit();
-        var disco = font.Discover.init(testdata.lib);
+        var disco = try font.Discover.init(testdata.lib);
         defer disco.deinit();
         var map: font.CodepointMap = .{};
         defer map.deinit(alloc);
@@ -3699,7 +3699,7 @@ fn testShaperWithFont(alloc: Allocator, font_req: TestFont) !TestShaper {
         });
     } else {
         // On CoreText we want to load Apple Emoji, we should have it.
-        var disco = font.Discover.init(lib);
+        var disco = try font.Discover.init(lib);
         defer disco.deinit();
         var disco_it = try disco.discover(alloc, .{
             .family = "Apple Color Emoji",
@@ -3754,7 +3754,7 @@ fn testShaperWithDiscoveredFont(alloc: Allocator, font_req: [:0]const u8) !TestS
 
     // Discover and add our font to the collection.
     {
-        var disco = font.Discover.init(lib);
+        var disco = try font.Discover.init(lib);
         defer disco.deinit();
         var disco_it = try disco.discover(alloc, .{
             .family = font_req,

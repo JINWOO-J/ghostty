@@ -24,6 +24,7 @@
 04cb
 0xdvc
 12ya
+3x-haust
 -4rh1t3ct0r7
 52dyd
 a-lang
@@ -168,6 +169,7 @@ gagbo
 ghdtjdwn
 ghokun
 gmile
+goetzc
 gordonbondon
 -gotar No HITL
 gotenksin
@@ -253,6 +255,7 @@ liby
 linustalacko
 locriani
 lonsagisawa
+lordversa
 lotheac
 louisunlimited
 luisnquin
@@ -261,6 +264,7 @@ mac0ne
 maddythewisp
 magnussp
 mahnokropotkinvich
+malix-labs
 mangkoran
 marijagjorgjieva
 markdorison
@@ -289,6 +293,7 @@ mlabbe
 mohshami
 molechowski
 montmejat
+moon-jam
 moonmao42
 moonward
 -morgengeluk Appears to be using AI inappropriately even after it was requested they abide by the AI policy (there is clear evidence of the person-in-the-loop not attempting to clean up AI generated text, and their AI disclosure itself reads like AI-generated text and shows no signs of remorse or intent to improve).
@@ -367,6 +372,7 @@ rmengelbrecht
 rmunn
 robmorgan
 rockorager
+roggerfabri
 romen
 ronijacobson
 rpfaeffle
@@ -391,6 +397,7 @@ slsrepo
 sm010422
 stepankandrushin
 steven-tk
+summuning
 sunshine-syz
 svector-anu
 svmhdvn
@@ -407,6 +414,7 @@ thirstycrow
 thomasfedb
 thoutbeckers
 ticclick
+tinix
 tnagatomi
 tomups
 tonypapousek
@@ -443,6 +451,7 @@ yinxiangshi
 zenangst
 zenyr
 zeshi09
+zingzy
 zlitus
 -zorzysty Meatproxying
 zubb

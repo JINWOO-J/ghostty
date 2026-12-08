@@ -2574,8 +2574,13 @@ test "tmux active_window notification is handled" {
     handler.suppress_terminal_responses = false;
     handler.kitty_replay_tracking = false;
     handler.kitty_replay_failed = false;
+    // The mailbox stamps each message with the surface's ID, and that is
+    // the only field it reads.
+    const surface = try testing.allocator.create(@import("../Surface.zig"));
+    defer testing.allocator.destroy(surface);
+    surface.id = 1;
     handler.surface_mailbox = .{
-        .surface = undefined,
+        .surface = surface,
         .app = .{
             .rt_app = &rt_app,
             .mailbox = app_queue,

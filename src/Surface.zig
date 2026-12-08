@@ -4267,6 +4267,17 @@ fn setSelection(self: *Surface, sel_: ?terminal.Selection) !void {
     }
 }
 
+/// Clear the selection and queue a render if there was one.
+///
+/// This must be called with the renderer mutex held.
+fn clearSelectionLocked(self: *Surface) !void {
+    if (self.io.terminal.screens.active.selection == null) return;
+    try self.setSelection(null);
+    self.queueRender() catch |err| {
+        log.warn("failed to queue render after clear selection err={}", .{err});
+    };
+}
+
 /// Set a selection and, per `copy_on_select`, copy it to the clipboard.
 /// For committing selection gestures (mouse release, select-all binding).
 ///
@@ -4914,12 +4925,10 @@ pub fn keyCallback(
         if (self.config.selection_clear_on_typing or
             event.key == .escape)
         {
-            try self.setSelection(null);
+            try self.clearSelectionLocked();
         }
 
-        if (self.config.scroll_to_bottom.keystroke) self.io.terminal.scrollViewport(.bottom);
-
-        try self.queueRender();
+        if (self.config.scroll_to_bottom.keystroke) try self.scrollToBottom();
     }
 
     return .consumed;
@@ -5647,7 +5656,7 @@ pub fn scrollCallback(
         // The selection can occur if the user uses the shift mod key to
         // override mouse grabbing from the window.
         if (!copy_mode and self.isMouseReporting()) {
-            try self.setSelection(null);
+            try self.clearSelectionLocked();
         }
 
         // If we're in alternate screen with alternate scroll enabled, then
@@ -5662,7 +5671,7 @@ pub fn scrollCallback(
             if (y.delta != 0) {
                 // When we send mouse events as cursor keys we always
                 // clear the selection.
-                try self.setSelection(null);
+                try self.clearSelectionLocked();
 
                 const seq = if (self.io.terminal.modes.get(.cursor_keys)) seq: {
                     // cursor key: application mode
@@ -6112,7 +6121,7 @@ pub fn mouseButtonCallback(
             // In any other mouse button scenario without shift pressed we
             // clear the selection since the underlying application can handle
             // that in any way (i.e. "scrolling").
-            try self.setSelection(null);
+            try self.clearSelectionLocked();
 
             // We also set the left click count to 0 so that if mouse reporting
             // is disabled in the middle of press (before release) we don't
@@ -7060,6 +7069,10 @@ pub fn cursorPosCallback(
 
         self.mouseReport(button, .motion, self.mouse.mods, pos);
 
+        // A link we were over may have lost its highlight above, and
+        // the report's write doesn't redraw.
+        if (over_link) try self.queueRender();
+
         // If we're doing mouse motion tracking, we do not support text
         // selection.
         return;
@@ -7168,6 +7181,7 @@ pub fn posToViewport(self: Surface, xpos: f64, ypos: f64) terminal.point.Coordin
 ///
 /// Precondition: the render_state mutex must be held.
 fn scrollToBottom(self: *Surface) !void {
+    if (self.io.terminal.screens.active.viewportIsBottom()) return;
     self.io.terminal.scrollViewport(.{ .bottom = {} });
     try self.queueRender();
 }
@@ -7212,10 +7226,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
     // from the surface.
     if (action.scoped(.app)) |app_action| {
         switch (app_action) {
-            .new_window => try self.app.newWindow(
-                self.rt_app,
-                .{ .parent = self },
-            ),
+            .new_window => try self.app.newWindow(self.rt_app, self),
 
             // Undo and redo both support both surface and app targeting.
             // If we are triggering on a surface then we perform the
@@ -7439,13 +7450,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
                 // Clear the selection if configured to do so.
                 if (self.config.selection_clear_on_copy) {
-                    if (self.setSelection(null)) {
-                        self.queueRender() catch |err| {
-                            log.warn("failed to queue render after clear selection err={}", .{err});
-                        };
-                    } else |err| {
+                    self.clearSelectionLocked() catch |err| {
                         log.warn("failed to clear selection after copy err={}", .{err});
-                    }
+                    };
                 }
 
                 return true;

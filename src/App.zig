@@ -252,6 +252,13 @@ pub fn deinit(self: *App) void {
     // should gracefully close all surfaces.
     assert(self.font_grid_set.count() == 0);
     self.font_grid_set.deinit();
+
+    // Free what's left in the mailbox. All surfaces are gone, so nothing
+    // else can be pushed.
+    while (self.mailbox.pop(global.io())) |message| switch (message) {
+        .surface_message => |msg| msg.message.deinit(),
+        else => {},
+    };
 }
 
 pub fn destroy(self: *App) void {
@@ -444,20 +451,8 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                     },
                 },
             ),
-            .new_window => |msg| try self.newWindow(rt_app, msg),
-            .close => |surface| self.closeSurface(surface),
-            .surface_message => |msg| try self.surfaceMessage(msg.surface, msg.message),
+            .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
             .redraw_surface => |redraw| try self.redrawSurface(rt_app, redraw),
-
-            // If we're quitting, then we set the quit flag and stop
-            // draining the mailbox immediately. This lets us defer
-            // mailbox processing to the next tick so that the apprt
-            // can try to quit as quickly as possible.
-            .quit => {
-                log.info("quit message received, short circuiting mailbox drain", .{});
-                try self.performAction(rt_app, .quit);
-                return;
-            },
         }
     }
 
@@ -472,11 +467,6 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
             surface.core().appMailboxDrained();
         }
     }
-}
-
-pub fn closeSurface(self: *App, surface: *Surface) void {
-    if (!self.hasSurface(surface)) return;
-    surface.close();
 }
 
 pub fn focusSurface(self: *App, surface: *Surface) void {
@@ -535,9 +525,9 @@ fn externalRenderActionCompleted(
 }
 
 /// Create a new window
-pub fn newWindow(self: *App, rt_app: *apprt.App, msg: Message.NewWindow) !void {
+pub fn newWindow(self: *App, rt_app: *apprt.App, parent_: ?*Surface) !void {
     const target: apprt.Target = target: {
-        const parent = msg.parent orelse break :target .app;
+        const parent = parent_ orelse break :target .app;
         if (self.hasSurface(parent)) break :target .{ .surface = parent };
         break :target .app;
     };
@@ -669,7 +659,7 @@ pub fn performAction(
         .unbind => unreachable,
         .ignore => {},
         .quit => _ = try rt_app.performAction(.app, .quit, {}),
-        .new_window => _ = try self.newWindow(rt_app, .{ .parent = null }),
+        .new_window => _ = try self.newWindow(rt_app, null),
         .open_config => |v| _ = try rt_app.performAction(
             .app,
             .open_config,
@@ -747,17 +737,14 @@ pub fn performAllAction(
     }
 }
 
-/// Handle a window message
-fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !void {
-    // We want to ensure our window is still active. Window messages
-    // are quite rare and we normally don't have many windows so we do
-    // a simple linear search here.
-    if (self.hasSurface(surface)) {
-        try surface.handleMessage(msg);
-    }
-
-    // Window was not found, it probably quit before we handled the message.
-    // Not a problem.
+/// Handle a surface message
+fn surfaceMessage(self: *App, surface_id: u64, msg: apprt.surface.Message) !void {
+    // The surface may have closed before we handled the message.
+    const surface = self.findSurfaceByID(surface_id) orelse {
+        msg.deinit();
+        return;
+    };
+    try surface.handleMessage(msg);
 }
 
 fn hasSurface(self: *const App, surface: *const Surface) bool {
@@ -790,19 +777,10 @@ pub const Message = union(enum) {
     // Open the configuration file
     open_config: OpenConfig,
 
-    /// Create a new terminal window.
-    new_window: NewWindow,
-
-    /// Close a surface. This notifies the runtime that a surface
-    /// should close.
-    close: *Surface,
-
-    /// Quit
-    quit: void,
-
-    /// A message for a specific surface.
+    /// A message for a specific surface. The surface may be freed, and its
+    /// address reused, before the message is handled.
     surface_message: struct {
-        surface: *Surface,
+        surface_id: u64,
         message: apprt.surface.Message,
     },
 
@@ -820,11 +798,6 @@ pub const Message = union(enum) {
     pub const ExternalRedrawTicket = struct {
         surface_id: u64,
         generation: u64,
-    };
-
-    const NewWindow = struct {
-        /// The parent surface
-        parent: ?*Surface = null,
     };
 
     pub const OpenConfig = enum {

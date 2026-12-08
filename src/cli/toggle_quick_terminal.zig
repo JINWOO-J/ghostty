@@ -91,3 +91,30 @@ fn runArgs(
     try stderr.print("+toggle-quick-terminal is not supported on this platform.\n", .{});
     return 1;
 }
+
+fn parseTestArgs(opts: *Options, line: []const u8) !void {
+    const testing = std.testing;
+    var iter = try std.process.Args.IteratorGeneral(.{}).init(testing.allocator, line);
+    defer iter.deinit();
+    try args.parse(Options, testing.allocator, opts, &iter);
+}
+
+test "toggle-quick-terminal: --help and -h request help" {
+    const testing = std.testing;
+    inline for (.{ "--help", "-h", "--class=com.example.foo --help" }) |line| {
+        var opts: Options = .{};
+        defer opts.deinit();
+        try testing.expectError(
+            error.ActionHelpRequested,
+            parseTestArgs(&opts, line),
+        );
+    }
+}
+
+test "toggle-quick-terminal: --class" {
+    const testing = std.testing;
+    var opts: Options = .{};
+    defer opts.deinit();
+    try parseTestArgs(&opts, "--class=com.example.foo");
+    try testing.expectEqualStrings("com.example.foo", opts.class.?);
+}
