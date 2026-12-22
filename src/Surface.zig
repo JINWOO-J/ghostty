@@ -575,6 +575,8 @@ const DerivedConfig = struct {
 
     const Link = struct {
         regex: oni.Regex,
+        /// The pattern `regex` was compiled from; see `initReusing`.
+        source: []const u8,
         action: input.Link.Action,
         highlight: input.Link.Highlight,
         candidate_scope: input.Link.CandidateScope,
@@ -583,19 +585,40 @@ const DerivedConfig = struct {
     };
 
     pub fn init(alloc_gpa: Allocator, config: *const configpkg.Config) !DerivedConfig {
+        return try initReusing(alloc_gpa, config, null);
+    }
+
+    /// `init`, but when `config` has the same link patterns, in the same
+    /// order, as `previous`, the compiled regexes move from `previous`
+    /// instead of being compiled again. Compiling the default URL regex is
+    /// the bulk of a config reload, and a reload that does not touch links
+    /// (a theme change, for one) runs once per surface. On success
+    /// `previous.links` is left empty; on error `previous` is unchanged.
+    pub fn initReusing(
+        alloc_gpa: Allocator,
+        config: *const configpkg.Config,
+        previous: ?*DerivedConfig,
+    ) !DerivedConfig {
         var arena = ArenaAllocator.init(alloc_gpa);
         errdefer arena.deinit();
         const alloc = arena.allocator();
+
+        const reuse = if (previous) |p|
+            sameLinkSources(p.links, config.link.links.items)
+        else
+            false;
 
         // Build all of our links
         const links = links: {
             var links: std.ArrayList(DerivedConfig.Link) = .empty;
             defer links.deinit(alloc);
-            for (config.link.links.items) |link| {
-                var regex = try link.oniRegex();
-                errdefer regex.deinit();
+            for (config.link.links.items, 0..) |link, i| {
+                const source = try alloc.dupe(u8, link.regex);
+                var regex = if (reuse) previous.?.links[i].regex else try link.oniRegex();
+                errdefer if (!reuse) regex.deinit();
                 try links.append(alloc, .{
                     .regex = regex,
+                    .source = source,
                     .action = link.action,
                     .highlight = link.highlight,
                     .candidate_scope = link.candidate_scope,
@@ -607,11 +630,12 @@ const DerivedConfig = struct {
             break :links try links.toOwnedSlice(alloc);
         };
         errdefer {
-            for (links) |*link| link.regex.deinit();
+            // Reused regexes still belong to `previous` until we return.
+            if (!reuse) for (links) |*link| link.regex.deinit();
             alloc.free(links);
         }
 
-        return .{
+        const result: DerivedConfig = .{
             .original_font_size = config.@"font-size",
             .keybind = try config.keybind.clone(alloc),
             .abnormal_command_exit_runtime_ms = config.@"abnormal-command-exit-runtime",
@@ -664,6 +688,16 @@ const DerivedConfig = struct {
             // so that the memory is captured from allocs above.
             .arena = arena,
         };
+        if (reuse) previous.?.links = &.{};
+        return result;
+    }
+
+    fn sameLinkSources(links: []const DerivedConfig.Link, config: []const input.Link) bool {
+        if (links.len != config.len) return false;
+        for (links, config) |link, c| {
+            if (!std.mem.eql(u8, link.source, c.regex)) return false;
+        }
+        return true;
     }
 
     pub fn deinit(self: *DerivedConfig) void {
@@ -2480,7 +2514,7 @@ pub fn updateConfig(
     const config: *const configpkg.Config = if (config_) |*c| c else original;
 
     // Update our new derived config immediately
-    const derived = DerivedConfig.init(self.alloc, config) catch |err| {
+    const derived = DerivedConfig.initReusing(self.alloc, config, &self.config) catch |err| {
         // If the derivation fails then we just log and return. We don't
         // hard fail in this case because we don't want to error the surface
         // when config fails we just want to keep using the old config.
@@ -9787,6 +9821,33 @@ test "Surface: mouseLinkRefreshAllowedState honors ctrl/super under mouse report
     try std.testing.expect(!mouseLinkRefreshAllowedState(true, false, input.ctrlOrSuper(.{ .alt = true })));
 }
 
+test "Surface: a config reload with the same links keeps their compiled regexes" {
+    if (comptime !@import("terminal_options").oniguruma) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    try oni.testing.ensureInit();
+    var config = try configpkg.Config.default(alloc);
+    defer config.deinit();
+    try testing.expect(config.link.links.items.len > 0);
+
+    var first = try DerivedConfig.init(alloc, &config);
+    defer first.deinit();
+    const compiled = first.links[0].regex.value;
+
+    var second = try DerivedConfig.initReusing(alloc, &config, &first);
+    defer second.deinit();
+    try testing.expectEqual(compiled, second.links[0].regex.value);
+    try testing.expectEqual(@as(usize, 0), first.links.len);
+    try testing.expectEqual(config.link.links.items.len, second.links.len);
+
+    // With no previous config to reuse, everything is compiled anew.
+    var fresh = try DerivedConfig.initReusing(alloc, &config, null);
+    defer fresh.deinit();
+    try testing.expect(fresh.links[0].regex.value != compiled);
+}
+
 test "Surface: URL link selection spans semantic change at soft wrap" {
     if (comptime !@import("terminal_options").oniguruma) return error.SkipZigTest;
 
@@ -10323,6 +10384,7 @@ test "Surface: hard-wrap match delimiter is isolated to the built-in path matche
         defer custom_regex.deinit();
         const custom_links = [_]DerivedConfig.Link{.{
             .regex = custom_regex,
+            .source = pattern,
             .action = .{ .open = {} },
             .highlight = .hover,
             .candidate_scope = .semantic,
@@ -10352,6 +10414,7 @@ test "Surface: hard-wrap match delimiter is isolated to the built-in path matche
     defer path_regex.deinit();
     const path_links = [_]DerivedConfig.Link{.{
         .regex = path_regex,
+        .source = url.path_regex,
         .action = .{ .open = {} },
         .highlight = .hover,
         .candidate_scope = .semantic,
@@ -10730,6 +10793,7 @@ test "Surface: higher-priority semantic match blocks a cross-scope click" {
     const links = [_]DerivedConfig.Link{
         .{
             .regex = bar,
+            .source = "BAR",
             .action = .{ .open = {} },
             .highlight = .hover,
             .candidate_scope = .semantic,
@@ -10738,6 +10802,7 @@ test "Surface: higher-priority semantic match blocks a cross-scope click" {
         },
         .{
             .regex = foobar,
+            .source = "FOOBAR",
             .action = .{ .open = {} },
             .highlight = .hover,
             .candidate_scope = .bounded_logical,

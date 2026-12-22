@@ -888,6 +888,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             bg_image_fit: configpkg.BackgroundImageFit,
             bg_image_repeat: bool,
             links: link.Set,
+            /// Set instead of `links` by `initDeferLinks`: the link config,
+            /// for `changeConfig` to turn into `links` on the renderer
+            /// thread.
+            pending_links: ?[]const inputpkg.Link = null,
             vsync: bool,
             colorspace: configpkg.Config.WindowColorspace,
             blending: configpkg.Config.AlphaBlending,
@@ -899,6 +903,26 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             pub fn init(
                 alloc_gpa: Allocator,
                 config: *const configpkg.Config,
+            ) !DerivedConfig {
+                return try initInner(alloc_gpa, config, true);
+            }
+
+            /// `init` without compiling the link regexes. A config change is
+            /// built on the thread that changed the config, which for an
+            /// embedder is its main thread; `changeConfig` then keeps the
+            /// renderer's own compiled regexes when the patterns did not
+            /// change, and compiles them on the renderer thread when they did.
+            pub fn initDeferLinks(
+                alloc_gpa: Allocator,
+                config: *const configpkg.Config,
+            ) !DerivedConfig {
+                return try initInner(alloc_gpa, config, false);
+            }
+
+            fn initInner(
+                alloc_gpa: Allocator,
+                config: *const configpkg.Config,
+                compile_links: bool,
             ) !DerivedConfig {
                 var arena = ArenaAllocator.init(alloc_gpa);
                 errdefer arena.deinit();
@@ -924,10 +948,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 font_styles.set(.bold_italic, config.@"font-style-bold-italic" != .false);
 
                 // Our link configs
-                const links = try link.Set.fromConfig(
-                    alloc,
-                    config.link.links.items,
-                );
+                const links: link.Set = if (compile_links)
+                    try link.Set.fromConfig(alloc, config.link.links.items)
+                else
+                    .{ .links = &.{} };
+                const pending_links: ?[]const inputpkg.Link = if (compile_links) null else pending: {
+                    const items = config.link.links.items;
+                    const copy = try alloc.alloc(inputpkg.Link, items.len);
+                    for (items, copy) |item, *dst| dst.* = try item.clone(alloc);
+                    break :pending copy;
+                };
 
                 return .{
                     .background_opacity = @max(0, @min(1, config.@"background-opacity")),
@@ -964,6 +994,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .bg_image_fit = config.@"background-image-fit",
                     .bg_image_repeat = config.@"background-image-repeat",
                     .links = links,
+                    .pending_links = pending_links,
                     .vsync = config.@"window-vsync",
                     .colorspace = config.@"window-colorspace",
                     .blending = config.@"alpha-blending",
@@ -2499,6 +2530,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         pub fn changeConfig(self: *Self, config: *DerivedConfig) !void {
             self.draw_mutex.lockUncancelable(global.io());
             defer self.draw_mutex.unlock(global.io());
+
+            // First, so a failure leaves the renderer on its old config.
+            if (config.pending_links) |pending| {
+                config.links = try link.Set.fromConfigReusing(
+                    config.arena.allocator(),
+                    pending,
+                    &self.config.links,
+                    self.config.arena.allocator(),
+                );
+                config.pending_links = null;
+            }
 
             // We always redo the font shaper in case font features changed. We
             // could check to see if there was an actual config change but this is

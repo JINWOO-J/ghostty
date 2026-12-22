@@ -16,6 +16,10 @@ pub const Link = struct {
     /// The regular expression to match the link against.
     regex: oni.Regex,
 
+    /// The pattern `regex` was compiled from, so a later config with the
+    /// same pattern can keep `regex` instead of compiling it again.
+    source: []const u8,
+
     /// The situations in which the link should be highlighted.
     highlight: inputpkg.Link.Highlight,
 
@@ -168,11 +172,19 @@ pub const Set = struct {
         var links: std.ArrayList(Link) = .empty;
         defer links.deinit(alloc);
 
+        errdefer for (links.items) |*link| {
+            link.deinit();
+            alloc.free(link.source);
+        };
+
         for (config) |link| {
+            const source = try alloc.dupe(u8, link.regex);
+            errdefer alloc.free(source);
             var regex = try link.oniRegex();
             errdefer regex.deinit();
             try links.append(alloc, .{
                 .regex = regex,
+                .source = source,
                 .highlight = link.highlight,
                 .action = link.action,
                 .candidate_scope = link.candidate_scope,
@@ -184,8 +196,60 @@ pub const Set = struct {
         return .{ .links = try links.toOwnedSlice(alloc) };
     }
 
+    /// Like `fromConfig`, but when `config` has the same patterns, in the
+    /// same order, as `previous`, the compiled regexes move from `previous`
+    /// instead of being compiled again. A configuration reload that does not
+    /// touch links (a theme change, for one) compiles nothing. On success
+    /// `previous` is left empty and must still be deinited with
+    /// `previous_alloc`; on error it is unchanged.
+    pub fn fromConfigReusing(
+        alloc: Allocator,
+        config: []const inputpkg.Link,
+        previous: *Set,
+        previous_alloc: Allocator,
+    ) !Set {
+        if (!sameSources(previous.links, config)) return try fromConfig(alloc, config);
+
+        const links = try alloc.alloc(Link, config.len);
+        var filled: usize = 0;
+        errdefer {
+            for (links[0..filled]) |link| alloc.free(link.source);
+            alloc.free(links);
+        }
+        for (config, 0..) |link, i| {
+            links[i] = .{
+                .regex = undefined,
+                .source = try alloc.dupe(u8, link.regex),
+                .highlight = link.highlight,
+                .action = link.action,
+                .candidate_scope = link.candidate_scope,
+                .hard_wrap_continuations = link.hard_wrap_continuations,
+                .hard_wrap_match_delimiter = link.hard_wrap_match_delimiter,
+            };
+            filled += 1;
+        }
+
+        // Nothing below can fail: the regexes change owner all at once.
+        for (links, previous.links) |*link, old| link.regex = old.regex;
+        for (previous.links) |old| previous_alloc.free(old.source);
+        previous_alloc.free(previous.links);
+        previous.links = &.{};
+        return .{ .links = links };
+    }
+
+    fn sameSources(links: []const Link, config: []const inputpkg.Link) bool {
+        if (links.len != config.len) return false;
+        for (links, config) |link, c| {
+            if (!std.mem.eql(u8, link.source, c.regex)) return false;
+        }
+        return true;
+    }
+
     pub fn deinit(self: *Set, alloc: Allocator) void {
-        for (self.links) |*link| link.deinit();
+        for (self.links) |*link| {
+            link.deinit();
+            alloc.free(link.source);
+        }
         alloc.free(self.links);
     }
 
@@ -411,6 +475,39 @@ fn renderAlwaysForTest(
     );
     defer prepared.deinit(alloc);
     try set.renderPreparedAlways(alloc, result, prepared, mods);
+}
+
+test "fromConfigReusing keeps the compiled regexes while the patterns match" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const ab = [_]inputpkg.Link{.{
+        .regex = "AB",
+        .action = .{ .open = {} },
+        .highlight = .{ .always = {} },
+    }};
+    var first = try Set.fromConfig(alloc, &ab);
+    defer first.deinit(alloc);
+    const compiled = first.links[0].regex.value;
+
+    // Same pattern: the regex moves, nothing is compiled.
+    var second = try Set.fromConfigReusing(alloc, &ab, &first, alloc);
+    defer second.deinit(alloc);
+    try testing.expectEqual(compiled, second.links[0].regex.value);
+    try testing.expectEqual(@as(usize, 0), first.links.len);
+
+    // A different pattern compiles, and the previous set keeps its regex.
+    const cd = [_]inputpkg.Link{.{
+        .regex = "CD",
+        .action = .{ .open = {} },
+        .highlight = .{ .hover = {} },
+    }};
+    var third = try Set.fromConfigReusing(alloc, &cd, &second, alloc);
+    defer third.deinit(alloc);
+    try testing.expect(third.links[0].regex.value != compiled);
+    try testing.expectEqual(compiled, second.links[0].regex.value);
+    try testing.expectEqualStrings("CD", third.links[0].source);
+    try testing.expect(third.links[0].highlight == .hover);
 }
 
 test "renderPreparedAlways" {

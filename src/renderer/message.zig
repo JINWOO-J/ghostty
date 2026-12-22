@@ -91,7 +91,9 @@ pub const Message = union(enum) {
         errdefer alloc.destroy(config_ptr);
 
         thread_ptr.* = renderer.Thread.DerivedConfig.init(config);
-        config_ptr.* = try renderer.Renderer.DerivedConfig.init(alloc, config);
+        // The renderer compiles link regexes itself, and only when they
+        // changed: see `DerivedConfig.initDeferLinks`.
+        config_ptr.* = try renderer.Renderer.DerivedConfig.initDeferLinks(alloc, config);
         errdefer config_ptr.deinit();
 
         return .{
